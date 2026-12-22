@@ -4,7 +4,6 @@ import math
 import operator
 import os
 import re
-import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -19,8 +18,7 @@ MAX_HISTORY_ITEMS = 12
 MAX_TEXT_LENGTH = 2_000
 MAX_CALCULATION_MAGNITUDE = 1e100
 SKILLS_DIR = Path(__file__).parent / ".github" / "skills"
-LOCATION = os.environ.get("GOOGLE_CLOUD_LOCATION", "us-central1")
-MODEL = os.environ.get("VERTEX_MODEL", "gemini-2.5-flash")
+MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 SYSTEM_INSTRUCTION = (
     "You are an empathetic, encouraging tutor. Give clear, structured help "
     "matched to the learner's level and active topic. Ask guiding questions "
@@ -253,47 +251,15 @@ def calculate(expression):
         raise ValueError("That arithmetic expression cannot be evaluated.") from exc
 
 
-def get_access_token():
-    metadata_url = (
-        "http://metadata.google.internal/computeMetadata/v1/"
-        "instance/service-accounts/default/token"
-    )
-    request = urllib.request.Request(
-        metadata_url, headers={"Metadata-Flavor": "Google"}
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=2) as response:
-            return json.load(response)["access_token"]
-    except (urllib.error.URLError, TimeoutError, KeyError, json.JSONDecodeError):
-        try:
-            result = subprocess.run(
-                ["gcloud", "auth", "application-default", "print-access-token"],
-                check=True,
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-        except (FileNotFoundError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-            raise TutorError(
-                "No Google Cloud credentials found. On your computer, run "
-                "'gcloud auth application-default login'."
-            ) from exc
-        token = result.stdout.strip()
-        if not token:
-            raise TutorError("Google Cloud returned an empty access token.")
-        return token
-
-
-def vertex_generate(contents):
-    project = os.environ.get("GOOGLE_CLOUD_PROJECT")
-    if not project:
-        raise TutorError("Set the GOOGLE_CLOUD_PROJECT environment variable.")
-    project_path = urllib.parse.quote(project, safe="")
-    location_path = urllib.parse.quote(LOCATION, safe="")
+def gemini_generate(contents):
+    api_key = os.environ.get("GEMINI_API_KEY")
+    if not api_key:
+        raise TutorError(
+            "Set the GEMINI_API_KEY environment variable with an API key from Google AI Studio."
+        )
     model_path = urllib.parse.quote(MODEL, safe="-.")
     url = (
-        "https://aiplatform.googleapis.com/v1/projects/"
-        f"{project_path}/locations/{location_path}/publishers/google/models/"
+        "https://generativelanguage.googleapis.com/v1beta/models/"
         f"{model_path}:generateContent"
     )
     body = {
@@ -306,7 +272,7 @@ def vertex_generate(contents):
         url,
         data=json.dumps(body).encode("utf-8"),
         headers={
-            "Authorization": f"Bearer {get_access_token()}",
+            "x-goog-api-key": api_key,
             "Content-Type": "application/json",
         },
         method="POST",
@@ -315,15 +281,14 @@ def vertex_generate(contents):
         with urllib.request.urlopen(request, timeout=60) as response:
             return json.load(response)
     except urllib.error.HTTPError as exc:
-        print(f"Vertex AI request failed with HTTP {exc.code}.")
+        print(f"Gemini API request failed with HTTP {exc.code}.")
         raise TutorError(
-            "Vertex AI could not answer. Check that the API is enabled, "
-            "the model is available in this location, and the runtime service "
-            "account has the Vertex AI User role."
+            "Gemini could not answer. Check that your AI Studio API key is valid "
+            "and the selected model is available."
         ) from exc
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-        print(f"Vertex AI request failed: {exc}")
-        raise TutorError("Could not connect to Vertex AI. Try again shortly.") from exc
+        print(f"Gemini API request failed: {exc}")
+        raise TutorError("Could not connect to Gemini. Try again shortly.") from exc
 
 
 def build_history(history):
@@ -352,17 +317,17 @@ def tutor_reply(message, history):
     contents.append({"role": "user", "parts": [{"text": message.strip()}]})
 
     for _ in range(3):
-        response = vertex_generate(contents)
+        response = gemini_generate(contents)
         candidates = response.get("candidates", [])
         if not candidates:
-            raise TutorError("Vertex AI returned no answer. Please try again.")
+            raise TutorError("Gemini returned no answer. Please try again.")
         candidate_content = candidates[0].get("content", {})
         parts = candidate_content.get("parts", [])
         calls = [part["functionCall"] for part in parts if "functionCall" in part]
         if not calls:
             reply = "\n".join(part["text"] for part in parts if "text" in part).strip()
             if not reply:
-                raise TutorError("Vertex AI returned an empty answer. Please try again.")
+                raise TutorError("Gemini returned an empty answer. Please try again.")
             return reply
 
         contents.append(candidate_content)
