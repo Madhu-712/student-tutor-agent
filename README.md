@@ -1,50 +1,48 @@
 # Student Tutor Agent
 
-A small, deployable tutoring agent built with Python and Google Cloud Vertex AI. It adapts explanations to a student's question and can call a safe calculator tool for worked examples.
+A small, deployable tutoring agent built with Python and the Gemini API from Google AI Studio. It adapts explanations to a student's question and can call a safe calculator tool for worked examples.
 
 ## Run locally
 
-Requirements: Python 3.10+ and the Google Cloud CLI.
+Requirements: Python 3.10+ and a Gemini API key created in [Google AI Studio](https://aistudio.google.com/app/apikey).
 
 ```bash
 git clone https://github.com/Madhu-712/student-tutor-agent.git
 cd student-tutor-agent
-gcloud auth application-default login
-export GOOGLE_CLOUD_PROJECT="your-gcp-project-id"
-export GOOGLE_CLOUD_LOCATION="us-central1"
+export GEMINI_API_KEY="your-ai-studio-api-key"
 python app.py
 ```
 
-Open `http://localhost:8080`. Enable the Vertex AI API in the project before chatting:
-
-```bash
-gcloud services enable aiplatform.googleapis.com --project "$GOOGLE_CLOUD_PROJECT"
-```
+Open `http://localhost:8080`. Keep the API key private; do not commit it to the repository.
 
 Run the tests with `python -m unittest discover -s tests`.
 
 ## Deploy to Cloud Run
 
-You need a Google Cloud project with billing enabled, the Google Cloud CLI, and permission to deploy Cloud Run services and attach service accounts. Authenticate and select your project:
+You need a Google Cloud project with billing enabled, the Google Cloud CLI, and permission to deploy Cloud Run services and use Secret Manager. The app calls the Gemini API directly using an AI Studio API key; it does not use Vertex AI or Google Cloud credentials for inference.
 
 ```bash
 gcloud auth login
 gcloud config set project YOUR_PROJECT_ID
 export PROJECT_ID="$(gcloud config get-value project)"
 export REGION="us-central1"
+export GEMINI_API_KEY="your-ai-studio-api-key"
 ```
 
-Enable the APIs, create a dedicated runtime service account, and grant it access to call Vertex AI:
+Enable the deployment APIs and Secret Manager, then store the API key as a secret:
 
 ```bash
-gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com aiplatform.googleapis.com --project "$PROJECT_ID"
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com secretmanager.googleapis.com --project "$PROJECT_ID"
 gcloud iam service-accounts create tutor-agent --project "$PROJECT_ID"
-gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+gcloud secrets create gemini-api-key --replication-policy=automatic --project "$PROJECT_ID"
+printf %s "$GEMINI_API_KEY" | gcloud secrets versions add gemini-api-key --data-file=- --project "$PROJECT_ID"
+gcloud secrets add-iam-policy-binding gemini-api-key \
   --member="serviceAccount:tutor-agent@$PROJECT_ID.iam.gserviceaccount.com" \
-  --role="roles/aiplatform.user"
+  --role="roles/secretmanager.secretAccessor" \
+  --project "$PROJECT_ID"
 ```
 
-From this repository's directory, deploy the service privately:
+From this repository's directory, deploy the service privately with the secret injected at runtime:
 
 ```bash
 gcloud run deploy student-tutor-agent \
@@ -52,7 +50,7 @@ gcloud run deploy student-tutor-agent \
   --project "$PROJECT_ID" \
   --region "$REGION" \
   --service-account "tutor-agent@$PROJECT_ID.iam.gserviceaccount.com" \
-  --set-env-vars "GOOGLE_CLOUD_PROJECT=$PROJECT_ID,GOOGLE_CLOUD_LOCATION=$REGION" \
+  --set-secrets "GEMINI_API_KEY=gemini-api-key:latest" \
   --no-allow-unauthenticated
 ```
 
@@ -69,12 +67,12 @@ gcloud run services add-iam-policy-binding student-tutor-agent \
 gcloud run services proxy student-tutor-agent --project "$PROJECT_ID" --region "$REGION"
 ```
 
-Visit `http://localhost:8080` while the proxy is running. Do not make the service public until you have added student authentication, abuse protections, and spending limits; an unauthenticated public endpoint can incur Vertex AI charges.
+Visit `http://localhost:8080` while the proxy is running. Do not make the service public until you have added student authentication, abuse protections, and spending limits; an unauthenticated public endpoint can incur Gemini API charges.
 
 ## How it works
 
 - The browser sends the current conversation to a small Python HTTP server.
-- The server calls Gemini on Vertex AI using the Cloud Run service account (no API key is stored in the repository).
+- The server calls the Gemini API using the `GEMINI_API_KEY` environment variable; Cloud Run reads the key from Secret Manager, not from the repository.
 - The model can request the calculator tool; the server evaluates arithmetic using a restricted Python expression parser, never `eval`.
 - The model receives short Agent Skill names and descriptions, then loads only the full skill instructions relevant to the current request.
 - The conversation is held in the browser and is not persisted by the server.
@@ -97,9 +95,8 @@ Add a skill by creating another `SKILL.md` directory with valid frontmatter and 
 
 | Environment variable | Default | Purpose |
 | --- | --- | --- |
-| `GOOGLE_CLOUD_PROJECT` | — | Google Cloud project containing the Vertex AI endpoint |
-| `GOOGLE_CLOUD_LOCATION` | `us-central1` | Vertex AI location |
-| `VERTEX_MODEL` | `gemini-2.5-flash` | Vertex AI model name |
+| `GEMINI_API_KEY` | — | API key created in Google AI Studio |
+| `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini API model name |
 | `PORT` | `8080` | HTTP port provided by Cloud Run |
 
 ## Before using with students
