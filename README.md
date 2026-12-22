@@ -1,98 +1,92 @@
 # Student Tutor Agent
 
-A tutorial repository for building an AI agent that helps students learn any topic using tools.
+A small, deployable tutoring agent built with Python and Google Cloud Vertex AI. It adapts explanations to a student's question and can call a safe calculator tool for worked examples.
 
-The agent should adapt explanations to the student's level, break complex ideas into steps, ask formative questions, and use tools to retrieve documentation, run code, search a course library, or create practice exercises.
+## Run locally
 
-## What you will build
-
-- A conversational tutoring workflow
-- Topic, level, and learning-goal detection
-- Tool-using agents that retrieve trusted information
-- Step-by-step explanations and guided practice
-- Quizzes with feedback and progress tracking
-- A simple chat interface for students
-
-## Example learning flow
-
-1. The student chooses a topic and current skill level.
-2. The agent creates a short learning plan.
-3. It explains one concept at a time.
-4. The agent asks a check-for-understanding question.
-5. Tools retrieve examples or run code when needed.
-6. The student completes a practice problem and receives feedback.
-7. The agent revises the plan based on the result.
-
-## Suggested architecture
-
-```text
-Student UI
-    |
-Tutor Agent
-    |- Planner: sets the next learning step
-    |- Retriever: finds relevant course material
-    |- Code Tool: runs examples safely
-    |- Quiz Tool: creates and grades practice questions
-    |- Memory: tracks preferences and progress
-```
-
-## Project structure
-
-```text
-student-tutor-agent/
-├── README.md
-├── src/
-│   ├── agent.py
-│   ├── tools/
-│   └── memory/
-├── tests/
-├── examples/
-└── requirements.txt
-```
-
-## Getting started
+Requirements: Python 3.10+ and the Google Cloud CLI.
 
 ```bash
 git clone https://github.com/Madhu-712/student-tutor-agent.git
 cd student-tutor-agent
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-python src/agent.py
+gcloud auth application-default login
+export GOOGLE_CLOUD_PROJECT="your-gcp-project-id"
+export GOOGLE_CLOUD_LOCATION="us-central1"
+python app.py
 ```
 
-The source files will be added as each tutorial lesson is implemented.
+Open `http://localhost:8080`. Enable the Vertex AI API in the project before chatting:
 
-## Tutorial lessons
-
-1. Define the tutor persona and conversation rules.
-2. Add structured student profiles and learning goals.
-3. Build a retriever for trusted teaching materials.
-4. Add a safe code-execution tool.
-5. Create explanations and formative questions.
-6. Generate quizzes and provide actionable feedback.
-7. Track learning progress across sessions.
-8. Add a user interface and deployment configuration.
-
-## Example tutor prompt
-
-```text
-You are a patient tutor. First identify the student's learning goal and current level.
-Use short, clear explanations and examples tailored to that level.
-Do not reveal the answer immediately; guide the student with questions.
-Use tools only when they help verify facts or demonstrate a concept.
-Finish each session with a quick check for understanding.
+```bash
+gcloud services enable aiplatform.googleapis.com --project "$GOOGLE_CLOUD_PROJECT"
 ```
 
-## Safety and quality guidelines
+Run the tests with `python -m unittest discover -s tests`.
 
-- Use trusted, age-appropriate sources.
-- Clearly distinguish teaching material from generated answers.
-- Do not collect personal or sensitive student data.
-- Add safeguards around code execution and external tools.
-- Encourage students to develop their own reasoning.
-- Keep an audit trail of tool calls and responses.
+## Deploy to Cloud Run
 
-## Contributing
+You need a Google Cloud project with billing enabled, the Google Cloud CLI, and permission to deploy Cloud Run services and attach service accounts. Authenticate and select your project:
 
-Contributions are welcome. Add a lesson, example, test, or improvement with a clear description and reproducible instructions.
+```bash
+gcloud auth login
+gcloud config set project YOUR_PROJECT_ID
+export PROJECT_ID="$(gcloud config get-value project)"
+export REGION="us-central1"
+```
+
+Enable the APIs, create a dedicated runtime service account, and grant it access to call Vertex AI:
+
+```bash
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com aiplatform.googleapis.com --project "$PROJECT_ID"
+gcloud iam service-accounts create tutor-agent --project "$PROJECT_ID"
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+  --member="serviceAccount:tutor-agent@$PROJECT_ID.iam.gserviceaccount.com" \
+  --role="roles/aiplatform.user"
+```
+
+From this repository's directory, deploy the service privately:
+
+```bash
+gcloud run deploy student-tutor-agent \
+  --source . \
+  --project "$PROJECT_ID" \
+  --region "$REGION" \
+  --service-account "tutor-agent@$PROJECT_ID.iam.gserviceaccount.com" \
+  --set-env-vars "GOOGLE_CLOUD_PROJECT=$PROJECT_ID,GOOGLE_CLOUD_LOCATION=$REGION" \
+  --no-allow-unauthenticated
+```
+
+The deployer also needs permission to create Cloud Run services, build and upload the container, and use the runtime service account (commonly Cloud Run Admin, Service Account User, and the required Cloud Build/Artifact Registry permissions). Open **IAM** in Google Cloud Console or ask a project administrator if deployment reports a permission error.
+
+The service is private by default. Grant `roles/run.invoker` to the Google account that should access it, then use the authenticated proxy:
+
+```bash
+gcloud run services add-iam-policy-binding student-tutor-agent \
+  --project "$PROJECT_ID" \
+  --region "$REGION" \
+  --member="user:YOUR_GOOGLE_ACCOUNT" \
+  --role="roles/run.invoker"
+gcloud run services proxy student-tutor-agent --project "$PROJECT_ID" --region "$REGION"
+```
+
+Visit `http://localhost:8080` while the proxy is running. Do not make the service public until you have added student authentication, abuse protections, and spending limits; an unauthenticated public endpoint can incur Vertex AI charges.
+
+## How it works
+
+- The browser sends the current conversation to a small Python HTTP server.
+- The server calls Gemini on Vertex AI using the Cloud Run service account (no API key is stored in the repository).
+- The model can request the calculator tool; the server evaluates arithmetic using a restricted Python expression parser, never `eval`.
+- The conversation is held in the browser and is not persisted by the server.
+
+## Configuration
+
+| Environment variable | Default | Purpose |
+| --- | --- | --- |
+| `GOOGLE_CLOUD_PROJECT` | — | Google Cloud project containing the Vertex AI endpoint |
+| `GOOGLE_CLOUD_LOCATION` | `us-central1` | Vertex AI location |
+| `VERTEX_MODEL` | `gemini-2.5-flash` | Vertex AI model name |
+| `PORT` | `8080` | HTTP port provided by Cloud Run |
+
+## Before using with students
+
+This is a learning-project starter, not a production student service. Add student sign-in (for example, Identity Platform or Firebase Authentication), server-side authorization, rate limits, monitoring, and age-appropriate privacy controls before storing student data or exposing it publicly. Avoid collecting personal or sensitive information.

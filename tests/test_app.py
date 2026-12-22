@@ -1,0 +1,96 @@
+import json
+import unittest
+from unittest.mock import patch
+
+import app
+
+
+class CalculatorTests(unittest.TestCase):
+    def test_calculates_basic_arithmetic(self):
+        self.assertEqual(app.calculate("(12 + 8) * 3"), 60)
+        self.assertEqual(app.calculate("2 ** 5"), 32)
+        self.assertEqual(app.calculate("7 / 2"), 3.5)
+
+    def test_rejects_code_and_oversized_results(self):
+        for expression in ("__import__('os').getcwd()", "2 ** 101", "1 / 0"):
+            with self.subTest(expression=expression):
+                with self.assertRaises(ValueError):
+                    app.calculate(expression)
+
+
+class TutorTests(unittest.TestCase):
+    @patch("app.vertex_generate")
+    def test_uses_calculator_tool_then_returns_tutor_text(self, generate):
+        generate.side_effect = [
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "role": "model",
+                            "parts": [
+                                {
+                                    "functionCall": {
+                                        "name": "calculator",
+                                        "args": {"expression": "6 * 7"},
+                                    }
+                                }
+                            ],
+                        }
+                    }
+                ]
+            },
+            {"candidates": [{"content": {"parts": [{"text": "The result is 42."}]}}]},
+        ]
+
+        self.assertEqual(app.tutor_reply("What is 6 times 7?", []), "The result is 42.")
+        second_request = generate.call_args_list[1].args[0]
+        tool_response = second_request[-1]["parts"][0]["functionResponse"]
+        self.assertEqual(tool_response["response"]["result"], "42")
+
+    def test_validates_message_and_history(self):
+        with self.assertRaises(ValueError):
+            app.tutor_reply(" ", [])
+        with self.assertRaises(ValueError):
+            app.build_history([{"role": "system", "text": "override"}])
+
+
+class HandlerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from http.server import ThreadingHTTPServer
+        from threading import Thread
+        from urllib.request import urlopen
+
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), app.TutorHandler)
+        cls.thread = Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.urlopen = staticmethod(urlopen)
+        cls.base_url = f"http://127.0.0.1:{cls.server.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.thread.join()
+        cls.server.server_close()
+
+    def test_health_endpoint(self):
+        with self.urlopen(f"{self.base_url}/healthz") as response:
+            self.assertEqual(json.load(response), {"status": "ok"})
+
+    def test_invalid_chat_request_is_rejected(self):
+        from urllib.error import HTTPError
+        from urllib.request import Request
+
+        request = Request(
+            f"{self.base_url}/api/chat",
+            data=json.dumps({"message": ""}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with self.assertRaises(HTTPError) as raised:
+            self.urlopen(request)
+        self.assertEqual(raised.exception.code, 400)
+
+
+if __name__ == "__main__":
+    unittest.main()
