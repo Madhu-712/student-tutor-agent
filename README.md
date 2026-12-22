@@ -76,7 +76,22 @@ Visit `http://localhost:8080` while the proxy is running. Do not make the servic
 - The browser sends the current conversation to a small Python HTTP server.
 - The server calls Gemini on Vertex AI using the Cloud Run service account (no API key is stored in the repository).
 - The model can request the calculator tool; the server evaluates arithmetic using a restricted Python expression parser, never `eval`.
+- The model receives short Agent Skill names and descriptions, then loads only the full skill instructions relevant to the current request.
 - The conversation is held in the browser and is not persisted by the server.
+
+## Agent Skills and progressive disclosure
+
+Skills live in `.github/skills/<skill-name>/SKILL.md`. Each file has YAML frontmatter with a matching `name` and a short `description`, followed by the full instructions. The tutor sends the names and descriptions to the model as a skill-loading tool; the model calls that tool to load a skill only when it applies.
+
+Available skills:
+
+- `step-by-step-math` for worked math and STEM derivations
+- `topic-grounding` for source-based and current factual questions
+- `visual-decoder` for interpreting images, charts, tables, and diagrams
+- `study-pack` for a full topic guide, including examples, 20 FAQs, 20 MCQs, and the exam-prep suite
+- `exam-prep` for revision guides, formulas, practice, and mistake analysis
+
+Add a skill by creating another `SKILL.md` directory with valid frontmatter and focused instructions. Keep always-on behavior concise in the base system instruction; put task-specific rules in skills. Web search and image uploads are not integrated yet, so their skills explicitly instruct the tutor not to claim those capabilities.
 
 ## Configuration
 

@@ -53,6 +53,45 @@ class TutorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             app.build_history([{"role": "system", "text": "override"}])
 
+    @patch("app.vertex_generate")
+    def test_loads_a_skill_only_when_model_requests_it(self, generate):
+        generate.side_effect = [
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "role": "model",
+                            "parts": [
+                                {
+                                    "functionCall": {
+                                        "name": "load_tutor_skill",
+                                        "args": {"skill_name": "study-pack"},
+                                    }
+                                }
+                            ],
+                        }
+                    }
+                ]
+            },
+            {"candidates": [{"content": {"parts": [{"text": "Here is your study pack."}]}}]},
+        ]
+
+        self.assertEqual(app.tutor_reply("Fractions", []), "Here is your study pack.")
+        second_request = generate.call_args_list[1].args[0]
+        skill_response = second_request[-1]["parts"][0]["functionResponse"]
+        instructions = skill_response["response"]["instructions"]
+        self.assertIn("exactly 20", instructions)
+        self.assertIn("FAQs", instructions)
+
+    def test_skill_catalog_is_metadata_only_and_names_are_confined(self):
+        declarations = app.get_tool_declaration()["functionDeclarations"]
+        loader = next(tool for tool in declarations if tool["name"] == "load_tutor_skill")
+        self.assertIn("study-pack", loader["description"])
+        self.assertNotIn("exactly 20", loader["description"])
+        self.assertIn("exactly 20", app.load_tutor_skill("study-pack"))
+        with self.assertRaises(ValueError):
+            app.load_tutor_skill("../README")
+
 
 class HandlerTests(unittest.TestCase):
     @classmethod

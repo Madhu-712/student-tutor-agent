@@ -3,11 +3,13 @@ import json
 import math
 import operator
 import os
+import re
 import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 
 HOST = "0.0.0.0"
@@ -16,13 +18,15 @@ MAX_REQUEST_BYTES = 16_384
 MAX_HISTORY_ITEMS = 12
 MAX_TEXT_LENGTH = 2_000
 MAX_CALCULATION_MAGNITUDE = 1e100
+SKILLS_DIR = Path(__file__).parent / ".github" / "skills"
 LOCATION = os.environ.get("GOOGLE_CLOUD_LOCATION", "us-central1")
 MODEL = os.environ.get("VERTEX_MODEL", "gemini-2.5-flash")
 SYSTEM_INSTRUCTION = (
-    "You are a patient tutor. Adapt explanations to the learner's level, "
-    "teach one step at a time, ask guiding questions instead of immediately "
-    "giving away answers, and check understanding. Use the calculator tool "
-    "when arithmetic helps. Never claim that you used a tool unless you did."
+    "You are an empathetic, encouraging tutor. Give clear, structured help "
+    "matched to the learner's level and active topic. Ask guiding questions "
+    "and support understanding. When a specialized tutor skill applies, call "
+    "load_tutor_skill before answering and follow its instructions. Load only "
+    "relevant skills. Never claim capabilities or tool results you do not have."
 )
 
 OPERATORS = {
@@ -35,24 +39,98 @@ OPERATORS = {
     ast.Pow: operator.pow,
 }
 
-TOOL_DECLARATION = {
-    "functionDeclarations": [
-        {
-            "name": "calculator",
-            "description": "Evaluate a basic arithmetic expression.",
-            "parameters": {
-                "type": "OBJECT",
-                "properties": {
-                    "expression": {
-                        "type": "STRING",
-                        "description": "Arithmetic using numbers and +, -, *, /, //, %, or **.",
-                    }
-                },
-                "required": ["expression"],
-            },
-        }
-    ]
+CALCULATOR_TOOL = {
+    "name": "calculator",
+    "description": "Evaluate a basic arithmetic expression.",
+    "parameters": {
+        "type": "OBJECT",
+        "properties": {
+            "expression": {
+                "type": "STRING",
+                "description": "Arithmetic using numbers and +, -, *, /, //, %, or **.",
+            }
+        },
+        "required": ["expression"],
+    },
 }
+
+LOAD_SKILL_TOOL = {
+    "name": "load_tutor_skill",
+    "description": (
+        "Load the full instructions for one relevant tutor skill before answering. "
+        "Available skills: {skills}"
+    ),
+    "parameters": {
+        "type": "OBJECT",
+        "properties": {
+            "skill_name": {
+                "type": "STRING",
+                "description": "The exact name of the relevant available skill.",
+            }
+        },
+        "required": ["skill_name"],
+    },
+}
+
+
+def discover_skills():
+    skills = {}
+    if not SKILLS_DIR.exists():
+        return skills
+    for skill_file in sorted(SKILLS_DIR.glob("*/SKILL.md")):
+        lines = skill_file.read_text(encoding="utf-8").splitlines()
+        if not lines or lines[0] != "---":
+            raise TutorError(f"{skill_file} must start with YAML frontmatter.")
+        try:
+            end = lines.index("---", 1)
+        except ValueError as exc:
+            raise TutorError(f"{skill_file} is missing closing frontmatter.") from exc
+        metadata = {}
+        for line in lines[1:end]:
+            key, separator, value = line.partition(":")
+            if separator:
+                metadata[key.strip()] = value.strip().strip("\"'")
+        name = metadata.get("name", "")
+        description = metadata.get("description", "")
+        if (
+            not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name)
+            or name != skill_file.parent.name
+            or not description
+            or len(description) > 1024
+        ):
+            raise TutorError(f"{skill_file} has invalid skill metadata.")
+        instructions = "\n".join(lines[end + 1 :]).strip()
+        if not instructions:
+            raise TutorError(f"{skill_file} has no skill instructions.")
+        skills[name] = {"description": description, "instructions": instructions}
+    return skills
+
+
+def load_tutor_skill(skill_name):
+    if not isinstance(skill_name, str):
+        raise ValueError("Choose a skill by its name.")
+    skills = discover_skills()
+    if skill_name not in skills:
+        raise ValueError("That tutor skill is not available.")
+    return skills[skill_name]["instructions"]
+
+
+def get_tool_declaration():
+    skills = discover_skills()
+    available_skills = "; ".join(
+        f"{name}: {skill['description']}" for name, skill in skills.items()
+    )
+    declarations = [CALCULATOR_TOOL]
+    if skills:
+        declarations.append(
+            {
+                **LOAD_SKILL_TOOL,
+                "description": LOAD_SKILL_TOOL["description"].format(
+                    skills=available_skills
+                ),
+            }
+        )
+    return {"functionDeclarations": declarations}
 
 INDEX_HTML = """<!doctype html>
 <html lang="en">
@@ -221,7 +299,7 @@ def vertex_generate(contents):
     body = {
         "systemInstruction": {"parts": [{"text": SYSTEM_INSTRUCTION}]},
         "contents": contents,
-        "tools": [TOOL_DECLARATION],
+        "tools": [get_tool_declaration()],
         "generationConfig": {"temperature": 0.4, "maxOutputTokens": 1024},
     }
     request = urllib.request.Request(
@@ -292,11 +370,18 @@ def tutor_reply(message, history):
         for call in calls:
             name = call.get("name")
             args = call.get("args", {})
-            if name != "calculator" or not isinstance(args, dict):
+            if not isinstance(args, dict):
                 result = {"error": "This tool call is not supported."}
             else:
                 try:
-                    result = {"result": str(calculate(args.get("expression")))}
+                    if name == "calculator":
+                        result = {"result": str(calculate(args.get("expression")))}
+                    elif name == "load_tutor_skill":
+                        result = {
+                            "instructions": load_tutor_skill(args.get("skill_name"))
+                        }
+                    else:
+                        result = {"error": "This tool call is not supported."}
                 except ValueError as exc:
                     result = {"error": str(exc)}
             function_responses.append(
